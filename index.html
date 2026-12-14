@@ -993,6 +993,16 @@
       box-shadow:0 0 12px rgba(255,92,122,0.95);
     }
 
+    .netease-import-row{display:none;flex-direction:column;gap:5px;}
+    .netease-import-tools{display:flex;gap:6px;flex-wrap:wrap;}
+    .netease-import-tools .input{flex:1;min-width:140px;padding:5px 10px;font-size:11px;}
+    .netease-import-tools .btn{padding:4px 10px;font-size:11px;}
+    .netease-import-status{font-size:10px;color:var(--text-sub);line-height:1.5;}
+    .source-switch-row{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:8px;font-size:11px;color:var(--text-sub);}
+    .source-switch-btn{border:1px solid rgba(255,255,255,0.2);border-radius:999px;padding:3px 10px;background:rgba(0,0,0,0.35);color:var(--text-sub);cursor:pointer;font-size:11px;display:inline-flex;align-items:center;gap:5px;}
+    .source-switch-btn.active{background:radial-gradient(circle at 30% 0, rgba(255,255,255,0.18), rgba(110,190,255,0.95));color:#02030a;font-weight:600;}
+    .source-switch-btn:disabled{opacity:0.5;cursor:wait;}
+
     footer {
       font-size:10px;
       color:var(--text-sub);
@@ -1374,6 +1384,13 @@
                   <input id="volume-slider" class="volume-slider" type="range" min="0" max="1" step="0.01" value="0.8" />
                 </div>
               </div>
+              <div class="source-switch-row" title="播放时切换音乐源（用歌名+歌手在目标源重新匹配）">
+                <span>换源播放：</span>
+                <button class="source-switch-btn ripple-target" data-switch-source="netease"><span class="source-dot netease"></span>网易云</button>
+                <button class="source-switch-btn ripple-target" data-switch-source="qq"><span class="source-dot qq"></span>QQ</button>
+                <button class="source-switch-btn ripple-target" data-switch-source="kuwo"><span class="source-dot kuwo"></span>酷我</button>
+                <button class="source-switch-btn ripple-target" data-switch-source="joox"><span class="source-dot joox"></span>JOOX</button>
+              </div>
             </div>
           </div>
         </div>
@@ -1400,6 +1417,7 @@
             <div class="playlist-tab active" data-tab="results" data-i18n="tabResults">搜索结果</div>
             <div class="playlist-tab" data-tab="favorites" data-i18n="tabFavorites">我的收藏</div>
             <div class="playlist-tab" data-tab="playlists" data-i18n="tabCustomLists">自建歌单</div>
+            <div class="playlist-tab" data-tab="netease" data-i18n="tabNetease">网易云歌单</div>
           </div>
         </div>
 
@@ -1427,6 +1445,17 @@
               </div>
             </div>
           </div>
+            <div id="netease-import-row" class="netease-import-row">
+              <div class="netease-import-tools">
+                <input id="netease-playlist-input" class="input" type="text" placeholder="粘贴网易云歌单链接 / 分享文本 / 歌单 ID" />
+                <button id="netease-import-btn" class="btn ripple-target">导入歌单</button>
+              </div>
+              <div class="netease-import-tools">
+                <input id="netease-playlist-name" class="input" type="text" placeholder="保存到自建歌单时的名称（可不填）" />
+                <button id="netease-save-btn" class="btn btn-secondary ripple-target">保存到自建歌单</button>
+              </div>
+              <div id="netease-import-status" class="netease-import-status">支持 music.163.com 歌单链接或纯 ID；私密歌单和「我喜欢的音乐」可能导入不了。短链（163cn）请先在浏览器打开再复制完整链接。</div>
+            </div>
           <div id="playlist-list" class="playlist-list"></div>
         </div>
       </section>
@@ -1551,6 +1580,7 @@
         tabResults:"搜索结果",
         tabFavorites:"我的收藏",
         tabCustomLists:"自建歌单",
+        tabNetease:"网易云歌单",
         playlistInfoResults:"搜索结果列表",
         playlistInfoFavorites:"收藏列表",
         playlistInfoPlaylist:"歌单",
@@ -1632,6 +1662,7 @@
         tabResults:"Default",
         tabFavorites:"Favorites",
         tabCustomLists:"Playlists",
+        tabNetease:"Netease Lists",
         playlistInfoResults:"Search Result List",
         playlistInfoFavorites:"Favorites List",
         playlistInfoPlaylist:"Playlist",
@@ -1699,7 +1730,11 @@
       searchInProgress:false,
       noMoreResults:false,
       lyricsAlt:false,
-      muted:false
+      muted:false,
+      neteaseImport:{id:null,name:'',tracks:[]},
+      currentTriedSources:[],
+      switchingSource:false,
+      handlingPlayFailureFor:null
     };
 
     const LIBRARY_STORAGE_KEY = 'pikachu-music-library-v1';
@@ -2627,6 +2662,250 @@
       }
     }
 
+
+    // ===================== 网易云歌单导入 / 换源播放 =====================
+
+    const SOURCE_ORDER=['netease','qq','kuwo','joox'];
+    const SOURCE_LABEL={netease:'网易云',qq:'QQ音乐',kuwo:'酷我',joox:'JOOX'};
+
+    function parseNeteasePlaylistId(text){
+      const raw=(text||'').trim();
+      if(!raw) return {error:'请先粘贴网易云歌单链接或歌单 ID。'};
+      if(/^\d+$/.test(raw)) return {id:raw};
+      if(/163cn\.tv|163cn\.com/i.test(raw) && !/music\.163\.com/i.test(raw)){
+        return {error:'这是网易云短链，无法直接解析。请先在浏览器打开短链，再复制地址栏里的完整歌单链接粘贴进来。'};
+      }
+      let m=raw.match(/playlist(?:\?|#\/|\/)[^ \s]*?[?&]id=(\d+)/i)
+          || raw.match(/playlist\/(\d+)/i)
+          || raw.match(/music\.163\.com[^ \s]*?[?&]id=(\d+)/i);
+      if(m) return {id:m[1]};
+      return {error:'没找到歌单 ID。请粘贴完整的网易云歌单链接（形如 music.163.com/playlist?id=123456）或纯数字 ID。'};
+    }
+
+    function pickQueryParam2(rawUrl,key){
+      if(!rawUrl)return '';
+      try{return new URL(rawUrl,window.location.href).searchParams.get(key)||'';}
+      catch(e){const m=String(rawUrl).match(new RegExp('[?&]'+key+'=([^&]+)'));return m?decodeURIComponent(m[1]):'';}
+    }
+
+    async function importNeteasePlaylist(){
+      const parsed=parseNeteasePlaylistId(dom.neteasePlaylistInput.value);
+      if(parsed.error){dom.neteaseImportStatus.textContent=parsed.error;showToast(parsed.error);return;}
+      const id=parsed.id;
+      dom.neteaseImportBtn.disabled=true;
+      dom.neteaseImportStatus.textContent='正在导入歌单 '+id+' …';
+      try{
+        const res=await fetch('https://api.qijieya.cn/meting/?server=netease&type=playlist&id='+encodeURIComponent(id));
+        const json=await res.json();
+        if(!Array.isArray(json)||!json.length){
+          throw new Error('empty');
+        }
+        const tracks=json.map((it,idx)=>{
+          const songId=pickQueryParam2(it.url,'id')||(id+'-'+(idx+1));
+          return {
+            uid:'netease-'+songId,
+            source:'netease',
+            displayIndex:idx+1,
+            keyword:((it.name||'')+' '+(it.artist||'')).trim(),
+            songid:songId,
+            title:it.name||'',
+            artist:it.artist||'',
+            album:'',
+            cover:it.pic||null,
+            audioUrl:it.url||null,
+            lrc:null,
+            lrcUrl:it.lrc||null,
+            detailsLoaded:false,
+            quality:null,
+            qualityLabel:null
+          };
+        });
+        const name=(dom.neteasePlaylistName.value||'').trim()||('网易云歌单 '+id);
+        state.neteaseImport={id,name,tracks};
+        dom.neteaseImportStatus.textContent='已导入「'+name+'」共 '+tracks.length+' 首，点任意一首播放；播不了会自动换源，也可点播放器下方按钮手动换源。可改名后保存到自建歌单。';
+        showToast('歌单导入成功，共 '+tracks.length+' 首');
+        renderPlaylistList();
+      }catch(e){
+        console.error('netease playlist import failed',e);
+        dom.neteaseImportStatus.textContent='导入失败：歌单不存在、私密歌单或「我喜欢的音乐」通常导不进来，请确认链接是公开歌单后重试。';
+        showToast('歌单导入失败，请确认是公开歌单链接');
+      }finally{
+        dom.neteaseImportBtn.disabled=false;
+      }
+    }
+
+    function saveNeteaseImportToPlaylists(){
+      const imp=state.neteaseImport;
+      if(!imp.tracks.length){showToast('请先导入一个网易云歌单');return;}
+      const name=(dom.neteasePlaylistName.value||'').trim()||imp.name||('网易云歌单 '+imp.id);
+      let pl=state.playlists.find(x=>x.sourcePlaylistId && x.sourcePlaylistId===imp.id);
+      if(pl){
+        pl.name=name;
+        pl.tracks=[...imp.tracks];
+      }else{
+        pl={id:'pl-netease-'+imp.id+'-'+Date.now(),name,tracks:[...imp.tracks],sourcePlaylistId:imp.id};
+        state.playlists.push(pl);
+      }
+      imp.name=name;
+      renderPlaylistOptions();
+      saveLibraryToStorage();
+      dom.neteaseImportStatus.textContent='已保存到自建歌单「'+name+'」（'+imp.tracks.length+' 首），刷新页面也不会丢。';
+      showToast('已保存到自建歌单：'+name);
+    }
+
+    function normalizeMatchText(v){
+      return (v||'').toString().toLowerCase()
+        .replace(/\(.*?\)|（.*?）|\[.*?\]/g,'')
+        .replace(/feat\.?.*$/i,'')
+        .replace(/[\s\-_·・,，.。!！?？'"“”‘’\/\\|]/g,'')
+        .trim();
+    }
+
+    function matchScore(base,cand){
+      const bt=normalizeMatchText(base.title), ct=normalizeMatchText(cand.title);
+      const ba=normalizeMatchText(base.artist), ca=normalizeMatchText(cand.artist);
+      let score=0;
+      if(bt&&ct){
+        if(bt===ct)score+=100;
+        else if(ct.includes(bt)||bt.includes(ct))score+=60;
+      }
+      if(ba&&ca){
+        const firstArtist=ba.split(/[\/&、]/)[0];
+        if(ca===ba||ca.includes(firstArtist)||ba.includes(ca))score+=40;
+      }
+      return score;
+    }
+
+    // 在单个源搜索候选（不污染主搜索结果列表）
+    async function searchCandidates(source,kw){
+      const out=[];
+      try{
+        if(source==='netease'){
+          const res=await fetch('https://api.qijieya.cn/meting/?type=search&id='+encodeURIComponent(kw)+'&limit=10&server=netease');
+          const json=await res.json();
+          if(Array.isArray(json))json.forEach((it,idx)=>{
+            const songId=pickQueryParam2(it.url,'id'); if(!songId)return;
+            out.push({uid:'netease-'+songId,source:'netease',displayIndex:idx+1,keyword:kw,songid:songId,
+              title:it.name||'',artist:it.artist||'',album:'',cover:it.pic||null,audioUrl:it.url||null,
+              lrc:null,lrcUrl:it.lrc||null,detailsLoaded:false,quality:null,qualityLabel:null});
+          });
+        }else if(source==='qq'){
+          const res=await fetch('https://tang.api.s01s.cn/music_open_api.php?msg='+encodeURIComponent(kw)+'&type=json');
+          const json=await res.json();
+          const data=Array.isArray(json)?json:(Array.isArray(json&&json.data)?json.data:[]);
+          data.slice(0,10).forEach((it,idx)=>{
+            const mid=it.song_mid; if(!mid)return;
+            out.push({uid:'qq-'+mid,source:'qq',displayIndex:idx+1,keyword:kw,qqSearchKey:kw,qqIndex:idx+1,
+              qqId:mid,songid:mid,songMid:mid,title:it.song_title||'',artist:it.singer_name||'',album:'',
+              cover:null,audioUrl:null,lrc:null,lrcUrl:null,detailsLoaded:false,quality:null,qualityLabel:null,
+              qqQualityText:it.pay||null,pay:it.pay||null});
+          });
+        }else if(source==='kuwo'){
+          const res=await fetch('https://oiapi.net/api/Kuwo?msg='+encodeURIComponent(kw)+'&page=1&limit=10');
+          const json=await res.json();
+          const data=Array.isArray(json&&json.data)?json.data:[];
+          data.forEach((it,idx)=>{
+            const rid=(it.rid??'').toString(); if(!rid)return;
+            out.push({uid:'kuwo-'+rid,source:'kuwo',displayIndex:idx+1,keyword:kw,songid:rid,
+              title:it.song||'',artist:it.singer||'',album:it.album||'',cover:it.picture||null,
+              audioUrl:null,lrc:null,lrcUrl:null,detailsLoaded:false,quality:null,qualityLabel:null});
+          });
+        }else if(source==='joox'){
+          const res=await fetch('https://apicx.asia/api/joox_music?msg='+encodeURIComponent(kw)+'&token='+encodeURIComponent(JOOX_TOKEN)+'&br='+encodeURIComponent(JOOX_BR));
+          const json=await res.json();
+          const songs=json&&json.code===200&&json.data&&Array.isArray(json.data.songs)?json.data.songs:[];
+          songs.slice(0,10).forEach((it,idx)=>{
+            const songMid=it.songmid||'';
+            const songId=it['歌曲ID']||songMid||(idx+1);
+            out.push({uid:'joox-'+(songMid||songId),source:'joox',displayIndex:idx+1,keyword:kw,jooxIndex:idx+1,
+              songid:songId,songMid:songMid,title:it['歌曲名称']||'',artist:it['歌手']||'',album:it['专辑']||'',
+              cover:null,audioUrl:null,lrc:it['歌词内容']||null,lrcUrl:null,detailsLoaded:false,quality:null,qualityLabel:null});
+          });
+        }
+      }catch(e){console.error('searchCandidates '+source,e);}
+      return out;
+    }
+
+    async function findTrackOnSource(base,source){
+      const kw=((base.title||'')+' '+(base.artist||'')).trim();
+      if(!kw)return null;
+      const cands=await searchCandidates(source,kw);
+      if(!cands.length)return null;
+      let best=null,bestScore=-1;
+      cands.forEach(c=>{const sc=matchScore(base,c);if(sc>bestScore){bestScore=sc;best=c;}});
+      if(!best||bestScore<50)return null;
+      best.switchForUid=base.switchForUid||base.uid;
+      if(!best.cover&&base.cover)best.cover=base.cover;
+      return best;
+    }
+
+    function updateSourceSwitchUI(){
+      const cur=state.currentTrack?state.currentTrack.source:null;
+      document.querySelectorAll('.source-switch-btn').forEach(btn=>{
+        btn.classList.toggle('active',btn.dataset.switchSource===cur);
+        btn.disabled=state.switchingSource;
+      });
+    }
+
+    function findOriginalTrack(){
+      const cur=state.currentTrack; if(!cur)return null;
+      const targetUid=cur.switchForUid||cur.uid;
+      const lists=[getActiveList(),state.neteaseImport.tracks,state.searchResults,state.favorites];
+      for(const list of lists){
+        const hit=(list||[]).find(x=>x.uid===targetUid);
+        if(hit)return hit;
+      }
+      return cur;
+    }
+
+    async function switchCurrentSource(source){
+      const cur=state.currentTrack;
+      if(!cur){showToast(t('toastNoCurrentTrack'));return;}
+      if(state.switchingSource)return;
+      const base=findOriginalTrack();
+      const startAt=dom.audio.currentTime||0;
+      state.switchingSource=true;updateSourceSwitchUI();
+      dom.playerStatus.textContent='正在切换到'+SOURCE_LABEL[source]+'源…';
+      try{
+        let candidate=null;
+        if(source===base.source){
+          candidate=base;
+          candidate.detailsLoaded=false;
+          if(source==='netease'&&candidate.songid){
+            candidate.audioUrl='https://api.qijieya.cn/meting/?server=netease&type=url&id='+encodeURIComponent(candidate.songid);
+          }else{
+            candidate.audioUrl=null;
+          }
+        }else{
+          candidate=await findTrackOnSource(base,source);
+        }
+        if(!candidate){
+          showToast(SOURCE_LABEL[source]+'源没找到匹配的「'+(base.title||'')+'」');
+          dom.playerStatus.textContent=state.isPlaying?t('playerStatusPlaying'):t('playerStatusIdle');
+          return;
+        }
+        showToast('已切换到'+SOURCE_LABEL[source]+'源：'+candidate.title+(candidate.artist?' - '+candidate.artist:''));
+        await playTrack(candidate,state.playContext,{triedSources:[source],startAt});
+      }finally{
+        state.switchingSource=false;updateSourceSwitchUI();
+      }
+    }
+
+    // 当前源播不了时，按顺序自动换其他源
+    async function autoSwitchOnFailure(failedTrack,context,triedSources){
+      const base=failedTrack.switchForUid?findOriginalTrack():failedTrack;
+      for(const source of SOURCE_ORDER){
+        if(triedSources.includes(source))continue;
+        dom.playerStatus.textContent=SOURCE_LABEL[failedTrack.source]+'源播不了，正在自动切换到'+SOURCE_LABEL[source]+'源…';
+        const candidate=await findTrackOnSource(base,source);
+        if(!candidate)continue;
+        showToast('已自动切换到'+SOURCE_LABEL[source]+'源播放');
+        await playTrack(candidate,context,{triedSources:[...triedSources,source]});
+        return true;
+      }
+      return false;
+    }
+
     // ===================== 收藏 / 播放 =====================
 
     function isFavorite(track){
@@ -2639,9 +2918,12 @@
       dom.favBtn.classList.toggle('btn-fav-active',active);
     }
 
-    async function playTrack(track,context){
+    async function playTrack(track,context,opts){
       if(!track)return;
+      opts=opts||{};
       state.currentTrack=track;
+      state.currentTriedSources=opts.triedSources||[track.source];
+      state.handlingPlayFailureFor=null;
       state.playContext=context||state.playContext;
 
       const applyUI=()=>{
@@ -2682,6 +2964,7 @@
 
       dom.playerStatus.textContent=t('playerStatusLoading');
       applyUI();
+      updateSourceSwitchUI();
 
       state.lyricLines = track.lrc ? parseLRC(track.lrc) : [];
       renderLyrics();
@@ -2692,14 +2975,24 @@
         applyUI();
         state.lyricLines = track.lrc ? parseLRC(track.lrc) : [];
         renderLyrics();
-        if(!track.audioUrl){showToast(t('toastPlayError'));dom.playerStatus.textContent=t('playerStatusIdle');return;}
+        if(!track.audioUrl)throw new Error('no audio url');
         dom.audio.src=track.audioUrl;
         await dom.audio.play();
+        if(opts.startAt&&opts.startAt>1){
+          try{dom.audio.currentTime=opts.startAt;}catch(e2){}
+        }
         state.isPlaying=true;
         dom.playBtn.textContent='⏸';
         dom.playerStatus.textContent=t('playerStatusPlaying');
       }catch(e){
         console.error(e);
+        const tried=state.currentTriedSources||[track.source];
+        const guardKey=track.uid+'|'+(track.audioUrl||'');
+        if(state.handlingPlayFailureFor!==guardKey){
+          state.handlingPlayFailureFor=guardKey;
+          const switched=await autoSwitchOnFailure(track,context||state.playContext,tried).catch(()=>false);
+          if(switched){renderMiniSearchList();renderPlaylistList();return;}
+        }
         showToast(t('toastPlayError'));
         dom.playerStatus.textContent=t('playerStatusIdle');
       }
@@ -2718,6 +3011,7 @@
         return list;
       }
       if(tp==='favorites')return state.favorites;
+      if(tp==='netease')return state.neteaseImport.tracks;
       if(tp==='playlist'){
         const pl=state.playlists.find(p=>p.id===state.playContext.playlistId);
         return pl?pl.tracks:[];
@@ -2729,12 +3023,14 @@
       let list;
       if(type==='results') list=getInterleavedSearchList();
       else if(type==='favorites') list=state.favorites;
+      else if(type==='netease') list=state.neteaseImport.tracks;
       else{
         const pl=state.playlists.find(p=>p.id===plId);
         list=pl?pl.tracks:[];
       }
       if(!list.length){
-        if(type!=='results')showToast(t('toastPlaylistEmpty'));
+        if(type==='netease')showToast('请先在上方粘贴链接导入网易云歌单');
+        else if(type!=='results')showToast(t('toastPlaylistEmpty'));
         return;
       }
       if(index<0)index=list.length-1;
@@ -2894,6 +3190,9 @@
       const tab=document.querySelector('.playlist-tab.active')?.dataset.tab||'results';
       if(tab==='results') dom.playlistInfo.textContent = t('playlistInfoResults');
       else if(tab==='favorites') dom.playlistInfo.textContent = t('playlistInfoFavorites');
+      else if(tab==='netease') dom.playlistInfo.textContent = state.neteaseImport.tracks.length
+        ? ('网易云歌单 · '+state.neteaseImport.name+'（'+state.neteaseImport.tracks.length+' 首）')
+        : '网易云歌单导入';
       else {
         const pl=state.playlists.find(p=>p.id===dom.playlistSelect.value);
         const base=t('playlistInfoPlaylist');
@@ -2912,10 +3211,17 @@
           list=[...state.searchResults];
         }
         dom.playlistSelectRow.style.display='none';
+        dom.neteaseImportRow.style.display='none';
       }else if(activeTab==='favorites'){
         list=state.favorites;
         dom.playlistSelectRow.style.display='none';
+        dom.neteaseImportRow.style.display='none';
+      }else if(activeTab==='netease'){
+        list=state.neteaseImport.tracks;
+        dom.playlistSelectRow.style.display='none';
+        dom.neteaseImportRow.style.display='flex';
       }else{
+        dom.neteaseImportRow.style.display='none';
         dom.playlistSelectRow.style.display='flex';
         renderPlaylistOptions();
         if(!state.playlists.length){
@@ -2932,7 +3238,7 @@
       list.forEach((track,idx)=>{
         const item=document.createElement('div');
         item.className='track-item ripple-target';
-        if(state.currentTrack && state.currentTrack.uid===track.uid) item.classList.add('playing');
+        if(state.currentTrack && (state.currentTrack.uid===track.uid || state.currentTrack.switchForUid===track.uid)) item.classList.add('playing');
 
         const index=document.createElement('div');
         index.className='track-index'; index.textContent=idx+1;
@@ -2974,6 +3280,9 @@
           }else if(activeTab==='favorites'){
             const i=state.favorites.findIndex(x=>x.uid===track.uid);
             playFromList('favorites',i);
+          }else if(activeTab==='netease'){
+            const i=state.neteaseImport.tracks.findIndex(x=>x.uid===track.uid);
+            playFromList('netease',i);
           }else{
             const plId=dom.playlistSelect.value;
             const pl=state.playlists.find(p=>p.id===plId);
@@ -3195,6 +3504,13 @@
       dom.playlistCancelBtn=$('playlist-cancel-btn');
       dom.playlistCloseBtn=$('playlist-close');
 
+      dom.neteaseImportRow=$('netease-import-row');
+      dom.neteasePlaylistInput=$('netease-playlist-input');
+      dom.neteasePlaylistName=$('netease-playlist-name');
+      dom.neteaseImportBtn=$('netease-import-btn');
+      dom.neteaseSaveBtn=$('netease-save-btn');
+      dom.neteaseImportStatus=$('netease-import-status');
+
       dom.shortcutToggleBtn=$('shortcut-toggle-btn');
       dom.shortcutModal=$('shortcut-modal');
       dom.shortcutCloseBtn=$('shortcut-close');
@@ -3302,6 +3618,19 @@
         audioLevel = 0;
         playNext('next');
       });
+      dom.audio.addEventListener('error',async ()=>{
+        const track=state.currentTrack;
+        if(!track||!dom.audio.src)return;
+        const guardKey=track.uid+'|'+(track.audioUrl||'');
+        if(state.handlingPlayFailureFor===guardKey)return;
+        state.handlingPlayFailureFor=guardKey;
+        const tried=state.currentTriedSources&&state.currentTriedSources.length?state.currentTriedSources:[track.source];
+        const switched=await autoSwitchOnFailure(track,state.playContext,tried).catch(()=>false);
+        if(!switched){
+          showToast(t('toastPlayError'));
+          dom.playerStatus.textContent=t('playerStatusIdle');
+        }
+      });
 
       dom.progressWrapper.addEventListener('click',e=>{
         const rect=dom.progressWrapper.getBoundingClientRect();
@@ -3318,6 +3647,8 @@
             state.playContext.type='results';state.playContext.playlistId=null;
           }else if(tName==='favorites'){
             state.playContext.type='favorites';state.playContext.playlistId=null;
+          }else if(tName==='netease'){
+            state.playContext.type='netease';state.playContext.playlistId=null;
           }else{
             state.playContext.type='playlist';
             if(state.playlists.length&&!state.playContext.playlistId)state.playContext.playlistId=state.playlists[0].id;
@@ -3326,6 +3657,13 @@
           const list=getActiveList();
           if(!state.currentTrack && list.length) playFromList(state.playContext.type,0,state.playContext.playlistId);
         });
+      });
+
+      dom.neteaseImportBtn.addEventListener('click',importNeteasePlaylist);
+      dom.neteasePlaylistInput.addEventListener('keydown',e=>{if(e.key==='Enter')importNeteasePlaylist();});
+      dom.neteaseSaveBtn.addEventListener('click',saveNeteaseImportToPlaylists);
+      document.querySelectorAll('.source-switch-btn').forEach(btn=>{
+        btn.addEventListener('click',()=>switchCurrentSource(btn.dataset.switchSource));
       });
 
       dom.deletePlaylistBtn.addEventListener('click',deleteSelectedPlaylist);
